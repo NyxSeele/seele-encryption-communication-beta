@@ -12,6 +12,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Set;
 
 @Repository
 public interface MessageRepository extends JpaRepository<Message, Long> {
@@ -35,4 +36,11 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     @Query("SELECT m FROM Message m WHERE ((m.sender = :user1 AND m.receiver = :user2) OR (m.sender = :user2 AND m.receiver = :user1)) AND m.createdAt >= :start AND m.createdAt < :end ORDER BY m.createdAt ASC")
     List<Message> findConversationByDateRange(@Param("user1") User user1, @Param("user2") User user2,
                                               @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+
+    /**
+     * 查出与指定用户有过任何收发消息记录的所有对端用户 id（包括已删除好友的历史会话）。
+     */
+    @Query("SELECT DISTINCT CASE WHEN m.sender = :user THEN m.receiver.id ELSE m.sender.id END " +
+           "FROM Message m WHERE m.sender = :user OR m.receiver = :user")
+    Set<Long> findDistinctContactUserIds(@Param("user") User user);
 }

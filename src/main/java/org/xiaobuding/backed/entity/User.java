@@ -26,6 +26,9 @@ public class User {
     @Column(name = "avatar_url")
     private String avatarUrl;
 
+    @Column(length = 200)
+    private String signature;
+
     @Column(columnDefinition = "TEXT")
     private String publicKey;
 
@@ -52,13 +55,14 @@ public class User {
     // Constructors
     public User() {}
 
-    public User(Long id, String username, String email, String phone, String password, String avatarUrl, String publicKey, Boolean isOnline, LocalDateTime createdAt, LocalDateTime updatedAt) {
+    public User(Long id, String username, String email, String phone, String password, String avatarUrl, String signature, String publicKey, Boolean isOnline, LocalDateTime createdAt, LocalDateTime updatedAt) {
         this.id = id;
         this.username = username;
         this.email = email;
         this.phone = phone;
         this.password = password;
         this.avatarUrl = avatarUrl;
+        this.signature = signature;
         this.publicKey = publicKey;
         this.isOnline = isOnline;
         this.createdAt = createdAt;
@@ -83,6 +87,9 @@ public class User {
 
     public String getAvatarUrl() { return avatarUrl; }
     public void setAvatarUrl(String avatarUrl) { this.avatarUrl = avatarUrl; }
+
+    public String getSignature() { return signature; }
+    public void setSignature(String signature) { this.signature = signature; }
 
     public String getPublicKey() { return publicKey; }
     public void setPublicKey(String publicKey) { this.publicKey = publicKey; }

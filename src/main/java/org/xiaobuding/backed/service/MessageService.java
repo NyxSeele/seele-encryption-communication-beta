@@ -77,29 +77,35 @@ public class MessageService {
     }
 
     @Transactional
-    public void recallMessage(String username, Long messageId) {
+    public Message recallMessage(String username, Long messageId) {
         User user = userService.getEntityByUsername(username);
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new RuntimeException("消息不存在"));
         if (!message.getSender().getId().equals(user.getId())) {
             throw new RuntimeException("只能撤回自己发送的消息");
         }
+        // 2分钟撤回时限
+        if (message.getCreatedAt() != null &&
+                java.time.Duration.between(message.getCreatedAt(), LocalDateTime.now()).toMinutes() >= 2) {
+            throw new RuntimeException("消息发送已超过2分钟，无法撤回");
+        }
         message.setContent("[已撤回]");
         message.setMessageType(Message.MessageType.TEXT);
         message.setEncryptedKeyForReceiver(null);
         message.setEncryptedKeyForSender(null);
-        messageRepository.save(message);
+        return messageRepository.save(message);
     }
 
     @Transactional
-    public void deleteMessage(String username, Long messageId) {
+    public Message deleteMessage(String username, Long messageId) {
         User user = userService.getEntityByUsername(username);
         Message message = messageRepository.findById(messageId)
                 .orElseThrow(() -> new RuntimeException("消息不存在"));
-        if (!message.getSender().getId().equals(user.getId())) {
-            throw new RuntimeException("只能删除自己发送的消息");
+        if (!message.getSender().getId().equals(user.getId()) && !message.getReceiver().getId().equals(user.getId())) {
+            throw new RuntimeException("只能删除与自己相关的消息");
         }
         messageRepository.delete(message);
+        return message; // 返回删除前的消息对象
     }
 
     public List<Message> getConversationByDate(String username, Long friendId, LocalDate date) {

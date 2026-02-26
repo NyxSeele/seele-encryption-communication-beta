@@ -50,7 +50,10 @@ public class FriendController {
     public ResponseEntity<ApiResponse<Void>> deleteFriend(
             @AuthenticationPrincipal UserDetails userDetails,
             @PathVariable Long friendId) {
-        friendService.deleteFriend(userDetails.getUsername(), friendId);
+        // deleteFriend是@Transactional方法，返回后事务已提交
+        Long deleterId = friendService.deleteFriend(userDetails.getUsername(), friendId);
+        // 事务提交后再发送WebSocket通知，确保被删除方loadFriends能查到最新数据
+        friendService.sendDeleteNotification(deleterId, friendId);
         return ResponseEntity.ok(ApiResponse.success("已删除好友", null));
     }
 

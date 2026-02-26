@@ -11,16 +11,21 @@ import org.xiaobuding.backed.entity.Message;
 import org.xiaobuding.backed.service.MessageService;
 
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 @RestController
 @RequestMapping("/api/messages")
 public class MessageController {
 
     private final MessageService messageService;
+    private final SimpMessagingTemplate messagingTemplate;
 
-    public MessageController(MessageService messageService) {
+    public MessageController(MessageService messageService, SimpMessagingTemplate messagingTemplate) {
         this.messageService = messageService;
+        this.messagingTemplate = messagingTemplate;
     }
 
     @PostMapping
@@ -87,7 +92,11 @@ public class MessageController {
     public ResponseEntity<ApiResponse<Void>> recallMessage(
             @AuthenticationPrincipal UserDetails userDetails,
             @PathVariable Long messageId) {
-        messageService.recallMessage(userDetails.getUsername(), messageId);
+        Message message = messageService.recallMessage(userDetails.getUsername(), messageId);
+        
+        // 广播撤回通知给发送方和接收方
+        broadcastMessageUpdate(message, "RECALL");
+        
         return ResponseEntity.ok(ApiResponse.success("已撤回", null));
     }
 
@@ -95,7 +104,35 @@ public class MessageController {
     public ResponseEntity<ApiResponse<Void>> deleteMessage(
             @AuthenticationPrincipal UserDetails userDetails,
             @PathVariable Long messageId) {
-        messageService.deleteMessage(userDetails.getUsername(), messageId);
+        Message message = messageService.deleteMessage(userDetails.getUsername(), messageId);
+        
+        // 广播删除通知给发送方和接收方
+        broadcastMessageUpdate(message, "DELETE");
+        
         return ResponseEntity.ok(ApiResponse.success("已删除", null));
+    }
+    
+    private void broadcastMessageUpdate(Message message, String action) {
+        // 构造更新通知
+        Map<String, Object> updateNotice = new HashMap<>();
+        updateNotice.put("messageType", action);
+        updateNotice.put("messageId", message.getId());
+        updateNotice.put("senderId", message.getSender().getId());
+        updateNotice.put("receiverId", message.getReceiver().getId());
+        if ("RECALL".equals(action)) {
+            updateNotice.put("content", "[已撤回]");
+        }
+        
+        // 发送给发送方和接收方
+        messagingTemplate.convertAndSendToUser(
+                String.valueOf(message.getSender().getId()),
+                "/queue/messages",
+                updateNotice
+        );
+        messagingTemplate.convertAndSendToUser(
+                String.valueOf(message.getReceiver().getId()),
+                "/queue/messages",
+                updateNotice
+        );
     }
 }

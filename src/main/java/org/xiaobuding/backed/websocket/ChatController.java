@@ -8,6 +8,8 @@ import org.xiaobuding.backed.entity.Message;
 import org.xiaobuding.backed.repository.UserRepository;
 import org.xiaobuding.backed.service.MessageService;
 
+import org.xiaobuding.backed.service.FriendService;
+
 import java.security.Principal;
 import java.time.format.DateTimeFormatter;
 
@@ -17,12 +19,14 @@ public class ChatController {
     private final SimpMessagingTemplate messagingTemplate;
     private final MessageService messageService;
     private final UserRepository userRepository;
+    private final FriendService friendService;
 
     public ChatController(SimpMessagingTemplate messagingTemplate, MessageService messageService,
-                          UserRepository userRepository) {
+                          UserRepository userRepository, FriendService friendService) {
         this.messagingTemplate = messagingTemplate;
         this.messageService = messageService;
         this.userRepository = userRepository;
+        this.friendService = friendService;
     }
 
     // principal.getName() 现在返回 userId 字符串，通过 UserRepository 转换为用户名
@@ -35,6 +39,26 @@ public class ChatController {
 
     @MessageMapping("/chat.send")
     public void sendMessage(@Payload ChatMessage chatMessage, Principal principal) {
+        Long senderId = Long.parseLong(principal.getName());
+
+        // 双向校验好友关系：任意一方删除好友后都不能发消息
+        boolean receiverHasSender = friendService.areFriends(chatMessage.getReceiverId(), senderId);
+        boolean senderHasReceiver = friendService.areFriends(senderId, chatMessage.getReceiverId());
+        if (!receiverHasSender || !senderHasReceiver) {
+            // 好友关系不完整，发送失败通知给发送方
+            ChatMessage errorNotice = new ChatMessage();
+            errorNotice.setSenderId(senderId);
+            errorNotice.setReceiverId(chatMessage.getReceiverId());
+            errorNotice.setMessageType("SEND_FAILED");
+            errorNotice.setContent("发送消息失败，请先添加对方为好友");
+            messagingTemplate.convertAndSendToUser(
+                    String.valueOf(senderId),
+                    "/queue/messages",
+                    errorNotice
+            );
+            return;
+        }
+
         Message saved = messageService.saveMessage(
                 getUsernameFromPrincipal(principal),
                 chatMessage.getReceiverId(),
