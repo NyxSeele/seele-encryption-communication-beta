@@ -22,12 +22,48 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 const imageInputRef = ref<HTMLInputElement | null>(null)
 const showHistoryDialog = ref(false)
 
+// 加密/明文模式切换
+const encryptionEnabled = ref(true)
+
 // 气泡右键菜单
 const contextMenu = ref({ visible: false, x: 0, y: 0, msg: null as MessageDTO | null })
 
 function showContextMenu(e: MouseEvent, msg: MessageDTO) {
   e.preventDefault()
-  contextMenu.value = { visible: true, x: e.clientX, y: e.clientY, msg }
+  
+  // 菜单尺寸估算
+  const menuWidth = 160
+  const menuHeight = 120
+  
+  // 获取窗口尺寸
+  const windowWidth = window.innerWidth
+  const windowHeight = window.innerHeight
+  
+  // 计算菜单位置，防止超出边界
+  let x = e.clientX
+  let y = e.clientY
+  
+  // 右边界检查
+  if (x + menuWidth > windowWidth) {
+    x = windowWidth - menuWidth - 10
+  }
+  
+  // 下边界检查
+  if (y + menuHeight > windowHeight) {
+    y = windowHeight - menuHeight - 10
+  }
+  
+  // 左边界检查
+  if (x < 10) {
+    x = 10
+  }
+  
+  // 上边界检查
+  if (y < 10) {
+    y = 10
+  }
+  
+  contextMenu.value = { visible: true, x, y, msg }
 }
 
 function hideContextMenu() {
@@ -41,20 +77,18 @@ async function handleRecall() {
   const msg = contextMenu.value.msg
   hideContextMenu()
   if (!msg) return
+
+  // 2分钟撤回时限校验
+  const msgTime = new Date(msg.createdAt).getTime()
+  const now = Date.now()
+  if (now - msgTime > 2 * 60 * 1000) {
+    ElMessage.warning('消息发送已超过2分钟，无法撤回')
+    return
+  }
+
   try {
     await messageApi.recall(msg.id)
-    // 更新本地消息列表
-    const idx = chatStore.messages.findIndex((m) => m.id === msg.id)
-    if (idx !== -1) {
-      chatStore.messages[idx] = {
-        ...chatStore.messages[idx],
-        content: '[已撤回]',
-        messageType: 'TEXT',
-        encryptedKeyForReceiver: undefined,
-        encryptedKeyForSender: undefined,
-      }
-      delete decryptedCache.value[msg.id]
-    }
+    // WebSocket 会自动广播撤回通知，无需本地更新
     ElMessage.success('消息已撤回')
   } catch (e: any) {
     ElMessage.error(e.response?.data?.message || '撤回失败')
@@ -68,8 +102,7 @@ async function handleDelete() {
   try {
     await ElMessageBox.confirm('确定删除这条消息？删除后不可恢复。', '删除消息', { type: 'warning' })
     await messageApi.delete(msg.id)
-    const idx = chatStore.messages.findIndex((m) => m.id === msg.id)
-    if (idx !== -1) chatStore.messages.splice(idx, 1)
+    // WebSocket 会自动广播删除通知，无需本地更新
     ElMessage.success('消息已删除')
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error(e.response?.data?.message || '删除失败')
@@ -186,24 +219,32 @@ async function refreshDecrypted() {
   scrollToBottom()
 }
 
+// 监听消息数量变化（新消息到来 / 删除）—— 重新解密并渲染
 watch(
-  () => chatStore.messages,
-  (newMsgs, oldMsgs) => {
-    if (!oldMsgs || newMsgs.length !== oldMsgs.length) {
-      // 消息数量变化（新消息到来），重新解密并渲染
-      refreshDecrypted()
-      return
-    }
-    // 长度相同：可能是 isRead 状态变化，直接同步更新 decryptedMessages 中的 msg 拷贝
-    newMsgs.forEach((msg, i) => {
+  () => chatStore.messages.length,
+  () => {
+    refreshDecrypted()
+  },
+)
+
+// 监听消息内容变化（isRead、撤回等）—— 同步更新 decryptedMessages
+watch(
+  () => chatStore.messages.map((m) => `${m.id}:${m.isRead}:${m.content}`),
+  () => {
+    chatStore.messages.forEach((msg, i) => {
       const item = decryptedMessages.value[i]
       if (item && item.msg.id === msg.id) {
-        // 无论是否变化都更新，确保最新状态
-        item.msg = { ...msg }
+        const contentChanged = item.msg.content !== msg.content
+        if (item.msg.isRead !== msg.isRead || contentChanged) {
+          item.msg = { ...msg }
+          if (contentChanged) {
+            delete decryptedCache.value[msg.id]
+            decryptMsg(msg).then((text) => { item.text = text })
+          }
+        }
       }
     })
   },
-  { deep: true },
 )
 
 watch(
@@ -246,7 +287,8 @@ async function sendMessage() {
     let encryptedKeyForReceiver: string | undefined
     let encryptedKeyForSender: string | undefined
 
-    if (myPublicKey && friendPublicKey) {
+    // 只有加密模式且双方都有公钥时才加密
+    if (encryptionEnabled.value && myPublicKey && friendPublicKey) {
       if (showCryptoPanel.value) {
         startCryptoLog('🔒 消息加密过程', false)
       }
@@ -256,9 +298,9 @@ async function sendMessage() {
       encryptedKeyForReceiver = encrypted.encryptedKeyForReceiver
       encryptedKeyForSender = encrypted.encryptedKeyForSender
     }
+    // 明文模式：content 保持原文，不传 encryptedKey
 
     if (wsService.isConnected()) {
-      // WebSocket 发送后，服务端会回显给发送方，由 handleIncomingMessage 统一处理显示
       wsService.sendMessage({
         receiverId: friend.id,
         content,
@@ -267,7 +309,6 @@ async function sendMessage() {
         encryptedKeyForSender,
       })
     } else {
-      // 降级到 HTTP，手动添加到消息列表
       const res = await messageApi.send({
         receiverId: friend.id,
         content,
@@ -277,9 +318,61 @@ async function sendMessage() {
       })
       chatStore.addMessage(res.data.data)
     }
-  } catch (e) {
-    ElMessage.error('发送失败')
-    inputText.value = text
+  } catch (e: any) {
+    const errMsg: string = e?.response?.data?.message || e?.message || ''
+    const isNotFriend =
+      errMsg.includes('不是你的好友') ||
+      errMsg.includes('已不是你的好友') ||
+      e?.response?.status === 403
+
+    const currentUser = authStore.user
+
+    // WebSocket 未连上、走 HTTP 且后端返回“不是好友”时，本地也模拟一条失败消息 + 灰色提示
+    if (isNotFriend && currentUser && chatStore.activeFriend) {
+      const failedMsg: MessageDTO = {
+        id: Date.now(),
+        sender: {
+          id: currentUser.userId,
+          username: currentUser.username,
+          avatarUrl: currentUser.avatarUrl,
+        },
+        receiver: {
+          id: chatStore.activeFriend.id,
+          username: chatStore.activeFriend.username,
+          avatarUrl: chatStore.activeFriend.avatarUrl,
+        },
+        messageType: 'TEXT',
+        content: text,
+        encryptedKeyForReceiver: undefined,
+        encryptedKeyForSender: undefined,
+        isRead: true,
+        sendStatus: 'FAILED',
+        fileUrl: undefined,
+        fileName: undefined,
+        createdAt: new Date().toISOString(),
+      }
+      chatStore.addMessage(failedMsg)
+
+      const systemMsg: MessageDTO = {
+        id: Date.now() + 1,
+        sender: { id: 0, username: '', avatarUrl: '' },
+        receiver: { id: 0, username: '', avatarUrl: '' },
+        messageType: 'SYSTEM',
+        content: '对方已不是你的好友，发送消息失败。请先添加对方为好友。',
+        encryptedKeyForReceiver: undefined,
+        encryptedKeyForSender: undefined,
+        isRead: true,
+        sendStatus: 'SENT',
+        fileUrl: '',
+        fileName: '',
+        createdAt: new Date().toISOString(),
+      }
+      chatStore.addMessage(systemMsg)
+    } else {
+      ElMessage.error(errMsg || '发送失败')
+      // 回填输入框，避免内容丢失
+      inputText.value = text
+    }
   } finally {
     sending.value = false
   }
@@ -351,29 +444,37 @@ function onFileSelected(e: Event) {
       <!-- 顶部栏 -->
       <div class="chat-header">
         <div class="chat-header-info">
-          <el-avatar :size="38" class="header-avatar">
+          <el-avatar :size="56" :src="chatStore.activeFriend.avatarUrl || undefined" class="header-avatar">
             {{ chatStore.activeFriend.username.charAt(0).toUpperCase() }}
           </el-avatar>
           <div>
-            <div class="header-name">{{ chatStore.activeFriend.username }}</div>
+            <div class="header-name-row">
+              <span class="header-name">{{ chatStore.activeFriend.username }}</span>
+              <span v-if="chatStore.activeFriend.signature" class="header-signature">
+                {{ chatStore.activeFriend.signature }}
+              </span>
+            </div>
             <div class="header-status" :class="chatStore.activeFriend.isOnline ? 'online' : 'offline'">
               {{ chatStore.activeFriend.isOnline ? '在线' : '离线' }}
             </div>
           </div>
         </div>
         <div class="chat-header-right">
-          <el-tag type="success" size="small" effect="plain">
-            🔒 端到端加密
+          <el-tooltip :content="encryptionEnabled ? '当前：端到端加密模式（点击切换）' : '当前：明文模式（点击切换）'">
+            <el-switch
+              v-model="encryptionEnabled"
+              :active-text="'🔒 加密'"
+              :inactive-text="'🔓 明文'"
+              active-color="#52b788"
+              inactive-color="#e76f51"
+              style="margin-right: 8px"
+            />
+          </el-tooltip>
+          <el-tag :type="encryptionEnabled ? 'success' : 'danger'" size="small" effect="plain">
+            {{ encryptionEnabled ? '🔒 端到端加密' : '🔓 明文传输' }}
           </el-tag>
           <el-tooltip content="查看历史消息">
-            <el-button size="small" @click="showHistoryDialog = true">📋 历史消息</el-button>
-          </el-tooltip>
-          <el-tooltip content="查看加解密面板">
-            <el-button
-              :type="showCryptoPanel ? 'primary' : 'default'"
-              size="small"
-              @click="showCryptoPanel = !showCryptoPanel"
-            >🔐 加解密详情</el-button>
+            <el-button size="small" @click="showHistoryDialog = true">� 历史消息</el-button>
           </el-tooltip>
         </div>
       </div>
@@ -384,60 +485,76 @@ function onFileSelected(e: Event) {
           <p>暂无消息，发送第一条加密消息吧 🔐</p>
         </div>
 
-        <div
-          v-for="item in decryptedMessages"
-          :key="item.msg.id"
-          class="message-row"
-          :class="{ 'is-mine': item.msg.sender.id === currentUserId }"
-        >
-          <!-- 发送方头像：放在 DOM 前面，配合 row-reverse 显示在右侧 -->
-          <el-avatar
-            v-if="item.msg.sender.id === currentUserId"
-            :size="32"
-            class="msg-avatar mine"
-          >
-            {{ authStore.user?.username?.charAt(0).toUpperCase() }}
-          </el-avatar>
+        <template v-for="item in decryptedMessages" :key="item.msg.id">
+          <!-- 系统提示消息（居中灰色，QQ风格） -->
+          <div v-if="item.msg.messageType === 'SYSTEM'" class="system-message">
+            {{ item.text }}
+          </div>
 
-          <!-- 接收方头像 -->
-          <el-avatar
-            v-if="item.msg.sender.id !== currentUserId"
-            :size="32"
-            class="msg-avatar other"
-          >
-            {{ item.msg.sender.username.charAt(0).toUpperCase() }}
-          </el-avatar>
-
-          <div class="message-bubble-wrap">
-            <div
-              class="message-bubble"
-              :class="item.msg.sender.id === currentUserId ? 'mine' : 'other'"
-              @contextmenu.prevent="showContextMenu($event, item.msg)"
+          <!-- 普通消息 -->
+          <div v-else class="message-row" :class="{ 'is-mine': item.msg.sender.id === currentUserId }">
+            <!-- 发送方头像 -->
+            <el-avatar
+              v-if="item.msg.sender.id === currentUserId"
+              :size="54"
+              :src="authStore.user?.avatarUrl || undefined"
+              class="msg-avatar mine"
             >
-              <template v-if="item.msg.messageType === 'IMAGE'">
-                <img :src="item.msg.fileUrl" class="msg-image" alt="图片" />
-              </template>
-              <template v-else-if="item.msg.messageType === 'FILE'">
-                <a :href="item.msg.fileUrl" target="_blank" class="file-link">
-                  📎 {{ item.msg.fileName || '文件' }}
-                </a>
-              </template>
-              <template v-else>
-                {{ item.text }}
-              </template>
-            </div>
-            <div class="message-meta">
-              <span class="msg-time">{{ formatTime(item.msg.createdAt) }}</span>
-              <span
-                v-if="item.msg.sender.id === currentUserId"
-                class="msg-status"
-                :class="item.msg.isRead ? 'is-read' : ''"
-              >
-                {{ item.msg.isRead ? '✓✓ 已读' : '✓ 已发送' }}
-              </span>
+              {{ authStore.user?.username?.charAt(0).toUpperCase() }}
+            </el-avatar>
+
+            <!-- 接收方头像 -->
+            <el-avatar
+              v-if="item.msg.sender.id !== currentUserId"
+              :size="54"
+              :src="item.msg.sender.avatarUrl || undefined"
+              class="msg-avatar other"
+            >
+              {{ item.msg.sender.username.charAt(0).toUpperCase() }}
+            </el-avatar>
+
+            <div class="message-bubble-wrap">
+              <div class="bubble-row">
+                <span v-if="item.msg.sendStatus === 'FAILED'" class="msg-failed-icon" title="发送失败">
+                  <svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="10" fill="#f56c6c"/><text x="10" y="15" text-anchor="middle" fill="white" font-size="14" font-weight="bold">!</text></svg>
+                </span>
+                <div
+                  class="message-bubble"
+                  :class="[item.msg.sender.id === currentUserId ? 'mine' : 'other']"
+                  @contextmenu.prevent="showContextMenu($event, item.msg)"
+                >
+                  <template v-if="item.msg.messageType === 'IMAGE'">
+                    <img :src="item.msg.fileUrl" class="msg-image" alt="图片" />
+                  </template>
+                  <template v-else-if="item.msg.messageType === 'FILE'">
+                    <a :href="item.msg.fileUrl" target="_blank" class="file-link">
+                      📎 {{ item.msg.fileName || '文件' }}
+                    </a>
+                  </template>
+                  <template v-else>
+                    {{ item.text }}
+                  </template>
+                </div>
+              </div>
+              <div class="message-meta">
+                <span class="msg-time">{{ formatTime(item.msg.createdAt) }}</span>
+                <span
+                  v-if="item.msg.encryptedKeyForReceiver || item.msg.encryptedKeyForSender"
+                  class="msg-encrypt-tag encrypted"
+                >
+                  🔒
+                </span>
+                <span
+                  v-if="item.msg.sender.id === currentUserId"
+                  class="msg-status"
+                  :class="item.msg.isRead ? 'is-read' : ''"
+                >
+                  {{ item.msg.isRead ? '✓✓ 已读' : '✓ 已发送' }}
+                </span>
+              </div>
             </div>
           </div>
-        </div>
+        </template>
 
         <div ref="messagesEndRef" />
       </div>
@@ -451,17 +568,18 @@ function onFileSelected(e: Event) {
           @click.stop
         >
           <div class="ctx-item" @click="handleViewCrypto">
-            <span class="ctx-icon">🔐</span> 查看加解密详情
+            <span class="ctx-icon">{{ (contextMenu.msg?.encryptedKeyForReceiver || contextMenu.msg?.encryptedKeyForSender) ? '🔐' : '📝' }}</span>
+            {{ (contextMenu.msg?.encryptedKeyForReceiver || contextMenu.msg?.encryptedKeyForSender) ? '查看加解密详情' : '查看消息详情（明文）' }}
           </div>
+          <div class="ctx-divider" />
           <template v-if="contextMenu.msg?.sender.id === currentUserId">
-            <div class="ctx-divider" />
             <div class="ctx-item" @click="handleRecall">
               <span class="ctx-icon">↩️</span> 撤回
             </div>
-            <div class="ctx-item danger" @click="handleDelete">
-              <span class="ctx-icon">🗑️</span> 删除
-            </div>
           </template>
+          <div class="ctx-item danger" @click="handleDelete">
+            <span class="ctx-icon">🗑️</span> 删除
+          </div>
         </div>
       </teleport>
 
@@ -488,7 +606,9 @@ function onFileSelected(e: Event) {
           <el-tooltip content="发送文件">
             <el-button :icon="'Paperclip'" link size="small" @click="fileInputRef?.click()" />
           </el-tooltip>
-          <span class="encrypt-hint">🔒 消息将被加密发送</span>
+          <span class="encrypt-hint" :class="{ 'plaintext-hint': !encryptionEnabled }">
+            {{ encryptionEnabled ? '🔒 消息将被加密发送' : '🔓 消息将以明文发送（不安全）' }}
+          </span>
         </div>
         <div class="input-row">
           <el-input
@@ -605,10 +725,25 @@ function onFileSelected(e: Event) {
   font-weight: 700;
 }
 
+.header-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .header-name {
-  font-size: 16px;
+  font-size: 22px;
   font-weight: 600;
   color: #1a1a2e;
+}
+
+.header-signature {
+  font-size: 11px;
+  color: #333;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .header-status {
@@ -642,8 +777,8 @@ function onFileSelected(e: Event) {
 
 .message-row {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
 }
 
 .message-row.is-mine {
@@ -677,6 +812,28 @@ function onFileSelected(e: Event) {
   align-items: flex-end;
 }
 
+.bubble-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.msg-failed-icon {
+  flex-shrink: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.system-message {
+  text-align: center;
+  color: #999;
+  font-size: 12px;
+  padding: 6px 0;
+  line-height: 1.6;
+}
+
 .message-bubble {
   padding: 10px 14px;
   border-radius: 16px;
@@ -693,7 +850,7 @@ function onFileSelected(e: Event) {
 }
 
 .message-bubble.mine {
-  background: linear-gradient(135deg, #667eea, #764ba2);
+  background: #1890ff;
   color: white;
   border-bottom-right-radius: 4px;
 }
@@ -709,6 +866,18 @@ function onFileSelected(e: Event) {
   color: #bbb;
 }
 
+.msg-encrypt-tag {
+  font-size: 10px;
+}
+
+.msg-encrypt-tag.encrypted {
+  color: #52b788;
+}
+
+.msg-encrypt-tag.plaintext {
+  color: #e76f51;
+}
+
 .msg-status {
   font-size: 11px;
   color: #bbb;
@@ -717,6 +886,7 @@ function onFileSelected(e: Event) {
 .msg-status.is-read {
   color: #67c23a;
 }
+
 
 .msg-image {
   max-width: 200px;
@@ -745,6 +915,11 @@ function onFileSelected(e: Event) {
   margin-left: auto;
   font-size: 11px;
   color: #67c23a;
+}
+
+.plaintext-hint {
+  color: #e76f51;
+  font-weight: 600;
 }
 
 .input-row {
@@ -909,12 +1084,12 @@ function onFileSelected(e: Event) {
   position: fixed;
   z-index: 9999;
   background: white;
-  border-radius: 10px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
-  padding: 6px 0;
-  min-width: 160px;
-  border: 1px solid #f0f0f0;
-  animation: ctx-fade 0.12s ease;
+  border-radius: 4px;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+  padding: 3px 0;
+  min-width: 100px;
+  border: 1px solid #e8e8e8;
+  animation: ctx-fade 0.1s ease;
 }
 
 @keyframes ctx-fade {
@@ -925,12 +1100,13 @@ function onFileSelected(e: Event) {
 :global(.ctx-item) {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 16px;
-  font-size: 13px;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
   color: #333;
   cursor: pointer;
   transition: background 0.15s;
+  line-height: 1.4;
 }
 
 :global(.ctx-item:hover) {
@@ -946,14 +1122,14 @@ function onFileSelected(e: Event) {
 }
 
 :global(.ctx-icon) {
-  font-size: 15px;
-  width: 18px;
+  font-size: 12px;
+  width: 14px;
   text-align: center;
 }
 
 :global(.ctx-divider) {
   height: 1px;
   background: #f0f0f0;
-  margin: 4px 0;
+  margin: 2px 0;
 }
 </style>

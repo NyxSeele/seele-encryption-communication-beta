@@ -17,17 +17,35 @@ export const useChatStore = defineStore('chat', () => {
   async function loadFriends() {
     const res = await friendApi.getList()
     friends.value = res.data.data
+    // 同步更新activeFriend的数据（头像、用户名等可能已变更）
+    if (activeFriend.value) {
+      const updated = friends.value.find(f => f.id === activeFriend.value!.id)
+      if (updated) {
+        activeFriend.value = { ...updated }
+      }
+    }
   }
 
   async function selectFriend(friend: UserDTO) {
     activeFriend.value = friend
     // 清除该好友的未读计数
     friendUnreadCounts.value[friend.id] = 0
-    await loadMessages(friend.id)
-    await messageApi.markAsRead(friend.id)
-    // 通过 WebSocket 发送已读通知，让对方实时看到已读状态
-    if (wsService.isConnected()) {
-      wsService.sendReadNotice(friend.id, friend.id)
+    try {
+      await loadMessages(friend.id)
+    } catch {
+      // 非好友或其他错误，消息列表可能为空
+      messages.value = []
+    }
+    try {
+      await messageApi.markAsRead(friend.id)
+      // 通过 WebSocket 发送已读通知，让对方实时看到已读状态
+      // senderId: 好友（原消息发送方），receiverId: 当前用户（消息接收方）
+      if (wsService.isConnected()) {
+        const currentUserId = JSON.parse(localStorage.getItem('user') || '{}').userId
+        wsService.sendReadNotice(friend.id, currentUserId)
+      }
+    } catch {
+      // 非好友关系时标记已读可能失败，忽略
     }
   }
 

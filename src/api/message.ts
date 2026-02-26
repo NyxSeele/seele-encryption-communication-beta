@@ -6,8 +6,8 @@ export interface MessageDTO {
   receiver: { id: number; username: string; avatarUrl: string }
   messageType: string
   content: string
-  encryptedKeyForReceiver: string
-  encryptedKeyForSender: string
+  encryptedKeyForReceiver?: string
+  encryptedKeyForSender?: string
   isRead: boolean
   sendStatus: string
   fileUrl: string
