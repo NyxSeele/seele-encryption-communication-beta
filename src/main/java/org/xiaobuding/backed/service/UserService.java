@@ -49,14 +49,29 @@ public class UserService {
         User user = userRepository.findByUsername(username)
                 .orElseThrow(() -> new RuntimeException("用户不存在"));
         
-        if (updates.containsKey("username")) {
-            user.setUsername(updates.get("username"));
+        if (updates.containsKey("username") && updates.get("username") != null && !updates.get("username").trim().isEmpty()) {
+            String newUsername = updates.get("username").trim();
+            if (!newUsername.equals(user.getUsername())) {
+                user.setUsername(newUsername);
+            }
         }
         if (updates.containsKey("email")) {
-            user.setEmail(updates.get("email"));
+            String newEmail = updates.get("email");
+            // 允许设置为null清空，但不允许空字符串（避免唯一约束冲突）
+            if (newEmail == null || newEmail.trim().isEmpty()) {
+                user.setEmail(null);
+            } else if (!newEmail.equals(user.getEmail())) {
+                user.setEmail(newEmail.trim());
+            }
         }
         if (updates.containsKey("phone")) {
-            user.setPhone(updates.get("phone"));
+            String newPhone = updates.get("phone");
+            // 允许设置为null清空，但不允许空字符串（避免唯一约束冲突）
+            if (newPhone == null || newPhone.trim().isEmpty()) {
+                user.setPhone(null);
+            } else if (!newPhone.equals(user.getPhone())) {
+                user.setPhone(newPhone.trim());
+            }
         }
         if (updates.containsKey("avatarUrl")) {
             user.setAvatarUrl(updates.get("avatarUrl"));

@@ -13,6 +13,7 @@ public class ChatMessage {
     private String fileName;
     private Long messageId;
     private String createdAt;
+    private String sendStatus;
 
     public enum MessageType {
         CHAT, JOIN, LEAVE, READ
@@ -68,4 +69,7 @@ public class ChatMessage {
 
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
+
+    public String getSendStatus() { return sendStatus; }
+    public void setSendStatus(String sendStatus) { this.sendStatus = sendStatus; }
 }

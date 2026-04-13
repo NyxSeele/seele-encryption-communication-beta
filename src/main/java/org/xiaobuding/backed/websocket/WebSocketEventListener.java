@@ -61,8 +61,8 @@ public class WebSocketEventListener {
             user.setIsOnline(isOnline);
             userRepository.save(user);
 
-            // 通知所有好友在线状态变化
-            List<Friendship> friendships = friendshipRepository.findByUserAndStatus(
+            // 通知所有互为好友的用户（含“反向好友关系”记录），避免只通知 user->friend 单向导致重加好友后状态不同步
+            List<Friendship> friendships = friendshipRepository.findAllFriendsByUser(
                     user, Friendship.FriendStatus.ACCEPTED);
 
             Map<String, Object> statusMsg = new HashMap<>();
@@ -71,8 +71,12 @@ public class WebSocketEventListener {
             statusMsg.put("isOnline", isOnline);
 
             for (Friendship fs : friendships) {
+                User other = fs.getUser().getId().equals(userId) ? fs.getFriend() : fs.getUser();
+                if (other.getId().equals(userId)) {
+                    continue;
+                }
                 messagingTemplate.convertAndSendToUser(
-                        String.valueOf(fs.getFriend().getId()),
+                        String.valueOf(other.getId()),
                         "/queue/messages",
                         statusMsg
                 );
