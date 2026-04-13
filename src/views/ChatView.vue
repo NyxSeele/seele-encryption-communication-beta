@@ -5,8 +5,6 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { wsService } from '@/utils/websocket'
-import { cryptoService } from '@/utils/crypto'
-import { userApi } from '@/api/user'
 import { messageApi } from '@/api/message'
 import type { MessageDTO } from '@/api/message'
 import SideBar from '@/components/SideBar.vue'
@@ -18,6 +16,14 @@ const chatStore = useChatStore()
 
 function handleOnlineStatus(data: any) {
   chatStore.updateFriendOnlineStatus(data.userId, data.isOnline)
+}
+
+function avatarUrlForUser(userId: number): string {
+  if (chatStore.activeFriend?.id === userId) {
+    return chatStore.activeFriend.avatarUrl || ''
+  }
+  const f = chatStore.friends.find((u) => u.id === userId)
+  return f?.avatarUrl || ''
 }
 
 async function handleIncomingMessage(raw: any) {
@@ -45,43 +51,22 @@ async function handleIncomingMessage(raw: any) {
 
     // 只有当前正在和这位好友聊天时，才在当前会话里展示失败气泡和系统提示
     if (chatStore.activeFriend?.id === friendId) {
-
-      // 标记最后一条自己发出的消息为FAILED（保留原内容，只改状态）
-      let matched = false
-      for (let i = chatStore.messages.length - 1; i >= 0; i--) {
-        if (chatStore.messages[i].sender.id === currentUser.userId) {
-          chatStore.messages[i].sendStatus = 'FAILED'
-          matched = true
-          break
-        }
+      // 追加失败消息（使用保存的原文）
+      const failedMsg: MessageDTO = {
+        id: Date.now(),
+        sender: { id: currentUser.userId, username: currentUser.username, avatarUrl: avatarUrlForUser(currentUser.userId) },
+        receiver: { id: friendId, username: '', avatarUrl: avatarUrlForUser(friendId) },
+        messageType: 'TEXT',
+        content: chatStore.lastSentPlainText || '消息发送失败',
+        encryptedKeyForReceiver: undefined,
+        encryptedKeyForSender: undefined,
+        isRead: true,
+        sendStatus: 'FAILED',
+        fileUrl: '',
+        fileName: '',
+        createdAt: new Date().toISOString(),
       }
-
-      // 如果列表中还没有这条失败的消息（例如后端只推送 SEND_FAILED 通知），本地补一条失败消息出来
-      if (!matched) {
-        const failedMsg: MessageDTO = {
-          id: raw.messageId || Date.now(),
-          sender: {
-            id: currentUser.userId,
-            username: currentUser.username,
-            avatarUrl: currentUser.avatarUrl,
-          },
-          receiver: {
-            id: friendId,
-            username: chatStore.activeFriend.username,
-            avatarUrl: chatStore.activeFriend.avatarUrl,
-          },
-          messageType: 'TEXT',
-          content: raw.content || '消息发送失败',
-          encryptedKeyForReceiver: undefined,
-          encryptedKeyForSender: undefined,
-          isRead: true,
-          sendStatus: 'FAILED',
-          fileUrl: undefined,
-          fileName: undefined,
-          createdAt: raw.createdAt || new Date().toISOString(),
-        }
-        chatStore.addMessage(failedMsg)
-      }
+      chatStore.addMessage(failedMsg)
 
       // 追加灰色居中系统提示（QQ风格）
       const systemMsg: MessageDTO = {
@@ -91,6 +76,9 @@ async function handleIncomingMessage(raw: any) {
         messageType: 'SYSTEM',
         content: '对方已不是你的好友，发送消息失败。请先添加对方为好友。',
         isRead: true,
+        sendStatus: 'SENT',
+        fileUrl: '',
+        fileName: '',
         createdAt: new Date().toISOString(),
       }
       chatStore.addMessage(systemMsg)
@@ -124,14 +112,22 @@ async function handleIncomingMessage(raw: any) {
   // 保留原始密文和加密密钥，由 ChatWindow.decryptMsg 统一解密
   const msg: MessageDTO = {
     id: raw.messageId,
-    sender: { id: raw.senderId, username: raw.senderUsername, avatarUrl: '' },
-    receiver: { id: raw.receiverId, username: '', avatarUrl: '' },
+    sender: {
+      id: raw.senderId,
+      username: raw.senderUsername ?? '',
+      avatarUrl: avatarUrlForUser(raw.senderId),
+    },
+    receiver: {
+      id: raw.receiverId,
+      username: '',
+      avatarUrl: avatarUrlForUser(raw.receiverId),
+    },
     messageType: raw.messageType || 'TEXT',
     content: raw.content,
     encryptedKeyForReceiver: raw.encryptedKeyForReceiver,
     encryptedKeyForSender: raw.encryptedKeyForSender,
     isRead: false,
-    sendStatus: 'SENT',
+    sendStatus: raw.sendStatus || 'SENT',
     fileUrl: raw.fileUrl,
     fileName: raw.fileName,
     createdAt: raw.createdAt,
@@ -172,42 +168,24 @@ async function handleLogout() {
     await ElMessageBox.confirm('确定要退出登录吗？', '提示', { type: 'warning' })
     wsService.disconnect()
     await authStore.logout()
-    router.push('/login')
+    await router.replace('/login')
   } catch {
     // cancelled
   }
 }
 
-async function ensurePrivateKey() {
-  const existingKey = await cryptoService.loadPrivateKey()
-  if (!existingKey) {
-    const { privateKey, publicKey } = await cryptoService.generateKeyPair()
-    await cryptoService.savePrivateKey(privateKey)
-    try {
-      await userApi.updatePublicKey(publicKey)
-      if (authStore.user) {
-        authStore.user.publicKey = publicKey
-        localStorage.setItem('user', JSON.stringify(authStore.user))
-      }
-      ElMessage.info('检测到密钥丢失，已自动重新生成')
-    } catch (e) {
-      console.error('公钥更新失败', e)
-    }
-  }
-}
-
 onMounted(async () => {
-  // 先确保私钥存在（处理刷新页面、换浏览器等场景）
-  await ensurePrivateKey()
+  await authStore.ensurePrivateKey()
 
   try {
     await chatStore.loadFriends()
   } catch (e: any) {
-    if (e.response?.status === 403) {
-      ElMessage.error('登录已过期，请重新登录')
+    const st = e.response?.status
+    if (st === 403 || st === 401) {
+      ElMessage.error(st === 401 ? '登录已过期，请重新登录' : '无法加载好友列表，请重新登录')
       wsService.disconnect()
       await authStore.logout()
-      router.push('/login')
+      await router.replace('/login')
       return
     }
   }

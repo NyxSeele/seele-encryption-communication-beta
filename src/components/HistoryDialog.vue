@@ -5,8 +5,14 @@ import { useAuthStore } from '@/stores/auth'
 import { cryptoService } from '@/utils/crypto'
 import { messageApi } from '@/api/message'
 import type { MessageDTO } from '@/api/message'
+import { resolveMediaUrl } from '@/utils/media'
 
-const props = defineProps<{ friendId: number; friendName: string }>()
+const props = defineProps<{
+  friendId: number
+  friendName: string
+  /** 当前会话好友头像（历史接口里 sender 常无 avatarUrl） */
+  friendAvatarUrl?: string
+}>()
 const emit = defineEmits<{ close: [] }>()
 
 const authStore = useAuthStore()
@@ -17,18 +23,61 @@ const loading = ref(false)
 const historyMessages = ref<Array<{ msg: MessageDTO; text: string }>>([])
 // 'all' | 'IMAGE' | 'FILE'
 const filterType = ref<'all' | 'IMAGE' | 'FILE'>('all')
+const imagePreview = ref({ visible: false, url: '' })
 
 const filteredMessages = computed(() => {
   if (filterType.value === 'all') return historyMessages.value
   return historyMessages.value.filter((item) => item.msg.messageType === filterType.value)
 })
 
-const backendUrl = 'http://localhost:8080'
+function normalizeHistoryRow(raw: Record<string, unknown>): MessageDTO {
+  const s = (raw.sender as Record<string, unknown>) || {}
+  const r = (raw.receiver as Record<string, unknown>) || {}
+  return {
+    id: raw.id as number,
+    sender: {
+      id: s.id as number,
+      username: (s.username as string) || '',
+      avatarUrl: (s.avatarUrl as string) || (s.avatar_url as string) || '',
+    },
+    receiver: {
+      id: r.id as number,
+      username: (r.username as string) || '',
+      avatarUrl: (r.avatarUrl as string) || (r.avatar_url as string) || '',
+    },
+    messageType: String(raw.messageType || 'TEXT'),
+    content: (raw.content as string) || '',
+    encryptedKeyForReceiver: raw.encryptedKeyForReceiver as string | undefined,
+    encryptedKeyForSender: raw.encryptedKeyForSender as string | undefined,
+    isRead: Boolean(raw.isRead),
+    sendStatus: String(raw.sendStatus || 'SENT'),
+    fileUrl: (raw.fileUrl as string) || '',
+    fileName: (raw.fileName as string) || '',
+    createdAt: String(raw.createdAt || ''),
+  }
+}
+
+function senderAvatarSrc(msg: MessageDTO): string | undefined {
+  let raw: string | undefined
+  const sid = msg.sender.id
+  if (sid === currentUserId.value) {
+    raw = authStore.user?.avatarUrl || undefined
+  } else if (sid === props.friendId) {
+    raw = props.friendAvatarUrl || msg.sender.avatarUrl || undefined
+  } else {
+    raw = msg.sender.avatarUrl || undefined
+  }
+  if (!raw) return undefined
+  const full = getImageUrl(raw)
+  return full || undefined
+}
 
 function getImageUrl(url: string) {
-  if (!url) return ''
-  if (url.startsWith('http')) return url
-  return backendUrl + url
+  return resolveMediaUrl(url) || ''
+}
+
+function handleImageDblClick(url: string) {
+  imagePreview.value = { visible: true, url: resolveMediaUrl(url) || '' }
 }
 
 async function loadHistory() {
@@ -40,10 +89,17 @@ async function loadHistory() {
   historyMessages.value = []
   try {
     const res = await messageApi.getHistory(props.friendId, selectedDate.value)
-    const msgs = res.data.data || []
-    const privateKey = await cryptoService.loadPrivateKey()
+    const msgs = (res.data.data || []) as unknown as Record<string, unknown>[]
+    const uid = currentUserId.value
+    if (uid === undefined) {
+      ElMessage.error('未登录')
+      return
+    }
+    const serverPk = authStore.user?.publicKey || null
+    const privateKey = await cryptoService.loadPrivateKey(uid, serverPk, false)
     const results: Array<{ msg: MessageDTO; text: string }> = []
-    for (const msg of msgs) {
+    for (const raw of msgs) {
+      const msg = normalizeHistoryRow(raw)
       let text = msg.content
       if (msg.messageType === 'TEXT' && (msg.encryptedKeyForReceiver || msg.encryptedKeyForSender)) {
         if (privateKey) {
@@ -78,13 +134,13 @@ function formatTime(dateStr: string) {
 }
 
 function setToday() {
-  selectedDate.value = new Date().toISOString().split('T')[0]
+  selectedDate.value = new Date().toISOString().slice(0, 10)
   loadHistory()
 }
 function setYesterday() {
   const d = new Date()
   d.setDate(d.getDate() - 1)
-  selectedDate.value = d.toISOString().split('T')[0]
+  selectedDate.value = d.toISOString().slice(0, 10)
   loadHistory()
 }
 function setFilter(type: 'all' | 'IMAGE' | 'FILE') {
@@ -144,15 +200,26 @@ function setFilter(type: 'all' | 'IMAGE' | 'FILE') {
           class="history-row"
           :class="{ 'is-mine': item.msg.sender.id === currentUserId }"
         >
-          <el-avatar :size="30" :class="item.msg.sender.id === currentUserId ? 'avatar-mine' : 'avatar-other'">
+          <el-avatar
+            :size="30"
+            :src="senderAvatarSrc(item.msg) || undefined"
+            :class="item.msg.sender.id === currentUserId ? 'avatar-mine' : 'avatar-other'"
+          >
             {{ item.msg.sender.username.charAt(0).toUpperCase() }}
           </el-avatar>
           <div class="history-bubble-wrap">
-            <div class="history-bubble" :class="item.msg.sender.id === currentUserId ? 'mine' : 'other'">
-              <template v-if="item.msg.messageType === 'IMAGE'">
-                <img :src="getImageUrl(item.msg.fileUrl)" class="history-image" alt="图片" />
-              </template>
-              <template v-else-if="item.msg.messageType === 'FILE'">
+            <!-- 图片消息：无气泡，直接显示 -->
+            <template v-if="item.msg.messageType === 'IMAGE'">
+              <img 
+                :src="getImageUrl(item.msg.fileUrl)" 
+                class="history-image-standalone" 
+                alt="图片"
+                @dblclick="handleImageDblClick(item.msg.fileUrl)"
+              />
+            </template>
+            <!-- 文件和文本消息：有气泡 -->
+            <div v-else class="history-bubble" :class="item.msg.sender.id === currentUserId ? 'mine' : 'other'">
+              <template v-if="item.msg.messageType === 'FILE'">
                 <a :href="getImageUrl(item.msg.fileUrl)" target="_blank" class="history-file">
                   📎 {{ item.msg.fileName || '文件' }}
                 </a>
@@ -169,6 +236,11 @@ function setFilter(type: 'all' | 'IMAGE' | 'FILE') {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- 图片预览 -->
+    <div v-if="imagePreview.visible" class="image-preview-overlay" @click="imagePreview.visible = false">
+      <img :src="imagePreview.url" class="image-preview-img" alt="预览" @click.stop />
     </div>
   </div>
 </template>
@@ -296,7 +368,7 @@ function setFilter(type: 'all' | 'IMAGE' | 'FILE') {
 }
 
 .history-bubble.mine {
-  background: linear-gradient(135deg, #667eea, #764ba2);
+  background: #1890ff;
   color: white;
   border-bottom-right-radius: 4px;
 }
@@ -313,15 +385,39 @@ function setFilter(type: 'all' | 'IMAGE' | 'FILE') {
   color: #67c23a;
 }
 
-.history-image {
+.history-image-standalone {
   max-width: 200px;
   max-height: 200px;
   border-radius: 8px;
   display: block;
+  cursor: pointer;
+  transition: transform 0.2s;
+}
+
+.history-image-standalone:hover {
+  transform: scale(1.02);
 }
 
 .history-file {
   color: inherit;
   text-decoration: underline;
+}
+
+.image-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.9);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.image-preview-img {
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  cursor: default;
 }
 </style>

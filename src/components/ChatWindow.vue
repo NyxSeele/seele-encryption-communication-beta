@@ -3,6 +3,7 @@ import { ref, computed, nextTick, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useThemeStore } from '@/stores/theme'
 import { wsService } from '@/utils/websocket'
 import { cryptoService, setCryptoLogger } from '@/utils/crypto'
 import type { CryptoLogEntry } from '@/utils/crypto'
@@ -10,9 +11,11 @@ import { messageApi, fileApi } from '@/api/message'
 import { userApi } from '@/api/user'
 import type { MessageDTO } from '@/api/message'
 import HistoryDialog from '@/components/HistoryDialog.vue'
+import { resolveMediaUrl } from '@/utils/media'
 
 const authStore = useAuthStore()
 const chatStore = useChatStore()
+const themeStore = useThemeStore()
 
 const inputText = ref('')
 const sending = ref(false)
@@ -20,7 +23,10 @@ const messagesEndRef = ref<HTMLElement | null>(null)
 const decryptedCache = ref<Record<number, string>>({})
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const imageInputRef = ref<HTMLInputElement | null>(null)
+const backgroundInputRef = ref<HTMLInputElement | null>(null)
 const showHistoryDialog = ref(false)
+const showThemeMenu = ref(false)
+const imagePreview = ref({ visible: false, url: '' })
 
 // 加密/明文模式切换
 const encryptionEnabled = ref(true)
@@ -162,16 +168,22 @@ async function decryptMsg(msg: MessageDTO, showLog = false): Promise<string> {
   if (cached !== undefined && !showLog) return cached
 
   // 没有加密密钥说明是明文消息，直接返回
+  // 或者是发送失败的消息（后端设置encryptedKey=null，content为原文）
   if (!msg.encryptedKeyForReceiver && !msg.encryptedKeyForSender) {
     if (showLog && panelOpen) {
-      cryptoPanelTitle.value = '📝 明文消息'
+      const title = msg.sendStatus === 'FAILED' ? '❌ 发送失败的消息' : '📝 明文消息'
+      cryptoPanelTitle.value = title
       setCryptoLogger(null)
       cryptoLogs.value = [{ step: 1, label: '消息内容（未加密）', value: msg.content, type: 'plain' }]
     }
     return msg.content
   }
 
-  const privateKey = await cryptoService.loadPrivateKey()
+  const uid = authStore.user?.userId
+  if (uid === undefined) return '[私钥未找到]'
+  // 传入当前用户公钥用于私钥校验，但verifyAgainstServer=false允许解密历史消息
+  const serverPk = authStore.user?.publicKey || null
+  const privateKey = await cryptoService.loadPrivateKey(uid, serverPk, false)
   if (!privateKey) return '[私钥未找到]'
 
   // 我是发送方用 encryptedKeyForSender，我是接收方用 encryptedKeyForReceiver
@@ -281,6 +293,8 @@ async function sendMessage() {
 
   sending.value = true
   inputText.value = ''
+  // 保存原文到store，用于发送失败时显示
+  chatStore.lastSentPlainText = text
 
   try {
     let content = text
@@ -347,8 +361,8 @@ async function sendMessage() {
         encryptedKeyForSender: undefined,
         isRead: true,
         sendStatus: 'FAILED',
-        fileUrl: undefined,
-        fileName: undefined,
+        fileUrl: '',
+        fileName: '',
         createdAt: new Date().toISOString(),
       }
       chatStore.addMessage(failedMsg)
@@ -378,6 +392,16 @@ async function sendMessage() {
   }
 }
 
+/** 气泡区头像：历史接口/Ws 常缺对方 avatarUrl，用当前会话好友补全；相对路径走本站代理 */
+function bubbleAvatarOther(msg: MessageDTO): string | undefined {
+  let raw: string | undefined
+  if (msg.sender.id === currentUserId.value) raw = authStore.user?.avatarUrl || undefined
+  else if (chatStore.activeFriend?.id === msg.sender.id) {
+    raw = chatStore.activeFriend.avatarUrl || msg.sender.avatarUrl || undefined
+  } else raw = msg.sender.avatarUrl || undefined
+  return resolveMediaUrl(raw)
+}
+
 function formatTime(dateStr: string) {
   if (!dateStr) return ''
   const d = new Date(dateStr)
@@ -393,6 +417,52 @@ function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     sendMessage()
+  }
+}
+
+function toggleTheme() {
+  themeStore.setTheme(themeStore.themeMode === 'white' ? 'dark' : 'white')
+}
+
+function selectBackgroundImage() {
+  backgroundInputRef.value?.click()
+}
+
+async function handleBackgroundUpload(e: Event) {
+  const target = e.target as HTMLInputElement
+  const file = target.files?.[0]
+  if (!file) return
+  
+  if (!file.type.startsWith('image/')) {
+    ElMessage.error('请选择图片文件')
+    return
+  }
+  
+  try {
+    const res = await fileApi.upload(file)
+    const url = res.data.data
+    themeStore.setBackground(url)
+    ElMessage.success('背景设置成功')
+  } catch {
+    ElMessage.error('背景上传失败')
+  } finally {
+    target.value = ''
+  }
+}
+
+function clearBackground() {
+  themeStore.clearBackground()
+  ElMessage.success('已清除自定义背景')
+}
+
+function handleImageDblClick(url: string) {
+  imagePreview.value = { visible: true, url: resolveMediaUrl(url) || '' }
+}
+
+function handleFileDblClick(url: string) {
+  const fullUrl = resolveMediaUrl(url)
+  if (fullUrl) {
+    window.open(fullUrl, '_blank')
   }
 }
 
@@ -441,10 +511,15 @@ function onFileSelected(e: Event) {
 
     <!-- 聊天区域 -->
     <template v-else>
+      <div 
+        class="chat-container-with-bg"
+        :class="themeStore.themeMode"
+        :style="themeStore.customBackground ? { backgroundImage: `url(${resolveMediaUrl(themeStore.customBackground)})`, backgroundSize: 'cover', backgroundPosition: 'center' } : {}"
+      >
       <!-- 顶部栏 -->
       <div class="chat-header">
         <div class="chat-header-info">
-          <el-avatar :size="56" :src="chatStore.activeFriend.avatarUrl || undefined" class="header-avatar">
+          <el-avatar :size="56" :src="resolveMediaUrl(chatStore.activeFriend.avatarUrl)" class="header-avatar">
             {{ chatStore.activeFriend.username.charAt(0).toUpperCase() }}
           </el-avatar>
           <div>
@@ -473,8 +548,20 @@ function onFileSelected(e: Event) {
           <el-tag :type="encryptionEnabled ? 'success' : 'danger'" size="small" effect="plain">
             {{ encryptionEnabled ? '🔒 端到端加密' : '🔓 明文传输' }}
           </el-tag>
+          <el-dropdown trigger="click" @command="(cmd: string) => { if (cmd === 'theme') toggleTheme(); else if (cmd === 'bg') selectBackgroundImage(); else if (cmd === 'clear') clearBackground() }">
+            <el-button size="small" style="margin-left: 8px">🎨 主题</el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="theme">
+                  {{ themeStore.themeMode === 'white' ? '🌙 切换到暗色主题' : '☀️ 切换到白色主题' }}
+                </el-dropdown-item>
+                <el-dropdown-item command="bg">🖼️ 设置聊天背景</el-dropdown-item>
+                <el-dropdown-item command="clear" v-if="themeStore.customBackground">🗑️ 清除背景</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <el-tooltip content="查看历史消息">
-            <el-button size="small" @click="showHistoryDialog = true">� 历史消息</el-button>
+            <el-button size="small" @click="showHistoryDialog = true">历史消息</el-button>
           </el-tooltip>
         </div>
       </div>
@@ -494,10 +581,10 @@ function onFileSelected(e: Event) {
           <!-- 普通消息 -->
           <div v-else class="message-row" :class="{ 'is-mine': item.msg.sender.id === currentUserId }">
             <!-- 发送方头像 -->
-            <el-avatar
+                       <el-avatar
               v-if="item.msg.sender.id === currentUserId"
               :size="54"
-              :src="authStore.user?.avatarUrl || undefined"
+              :src="resolveMediaUrl(authStore.user?.avatarUrl)"
               class="msg-avatar mine"
             >
               {{ authStore.user?.username?.charAt(0).toUpperCase() }}
@@ -507,7 +594,7 @@ function onFileSelected(e: Event) {
             <el-avatar
               v-if="item.msg.sender.id !== currentUserId"
               :size="54"
-              :src="item.msg.sender.avatarUrl || undefined"
+              :src="bubbleAvatarOther(item.msg) || undefined"
               class="msg-avatar other"
             >
               {{ item.msg.sender.username.charAt(0).toUpperCase() }}
@@ -518,22 +605,35 @@ function onFileSelected(e: Event) {
                 <span v-if="item.msg.sendStatus === 'FAILED'" class="msg-failed-icon" title="发送失败">
                   <svg width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="10" fill="#f56c6c"/><text x="10" y="15" text-anchor="middle" fill="white" font-size="14" font-weight="bold">!</text></svg>
                 </span>
+                <!-- 图片消息：单张不显示气泡，直接显示图片 -->
+                <template v-if="item.msg.messageType === 'IMAGE'">
+                  <img 
+                    :src="resolveMediaUrl(item.msg.fileUrl)" 
+                    class="msg-image-standalone" 
+                    alt="图片"
+                    @dblclick="handleImageDblClick(item.msg.fileUrl)"
+                    @contextmenu.prevent="showContextMenu($event, item.msg)"
+                  />
+                </template>
+                <!-- 文件消息：单张不显示气泡，直接显示文件 -->
+                <template v-else-if="item.msg.messageType === 'FILE'">
+                  <div 
+                    class="file-standalone"
+                    @dblclick="handleFileDblClick(item.msg.fileUrl)"
+                    @contextmenu.prevent="showContextMenu($event, item.msg)"
+                  >
+                    <span class="file-icon">📎</span>
+                    <span class="file-name">{{ item.msg.fileName || '文件' }}</span>
+                  </div>
+                </template>
+                <!-- 文本消息：显示气泡 -->
                 <div
+                  v-else
                   class="message-bubble"
                   :class="[item.msg.sender.id === currentUserId ? 'mine' : 'other']"
                   @contextmenu.prevent="showContextMenu($event, item.msg)"
                 >
-                  <template v-if="item.msg.messageType === 'IMAGE'">
-                    <img :src="item.msg.fileUrl" class="msg-image" alt="图片" />
-                  </template>
-                  <template v-else-if="item.msg.messageType === 'FILE'">
-                    <a :href="item.msg.fileUrl" target="_blank" class="file-link">
-                      📎 {{ item.msg.fileName || '文件' }}
-                    </a>
-                  </template>
-                  <template v-else>
-                    {{ item.text }}
-                  </template>
+                  {{ item.text }}
                 </div>
               </div>
               <div class="message-meta">
@@ -599,6 +699,13 @@ function onFileSelected(e: Event) {
           style="display:none"
           @change="onFileSelected"
         />
+        <input
+          ref="backgroundInputRef"
+          type="file"
+          accept="image/*"
+          style="display:none"
+          @change="handleBackgroundUpload"
+        />
         <div class="input-toolbar">
           <el-tooltip content="发送图片">
             <el-button :icon="'Picture'" link size="small" @click="imageInputRef?.click()" />
@@ -629,14 +736,21 @@ function onFileSelected(e: Event) {
           </el-button>
         </div>
       </div>
+      </div>
 
       <!-- 历史消息弹窗 -->
       <HistoryDialog
         v-if="showHistoryDialog"
         :friend-id="chatStore.activeFriend.id"
         :friend-name="chatStore.activeFriend.username"
+        :friend-avatar-url="chatStore.activeFriend.avatarUrl"
         @close="showHistoryDialog = false"
       />
+
+      <!-- 图片预览对话框 -->
+      <div v-if="imagePreview.visible" class="image-preview-overlay" @click="imagePreview.visible = false">
+        <img :src="imagePreview.url" class="image-preview-img" alt="预览" @click.stop />
+      </div>
 
       <!-- 加解密可视化面板（右侧滑出覆盖层） -->
       <transition name="panel-slide">
@@ -709,7 +823,9 @@ function onFileSelected(e: Event) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: white;
+  background: rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.04);
 }
 
@@ -758,6 +874,46 @@ function onFileSelected(e: Event) {
   color: #aaa;
 }
 
+.chat-container-with-bg {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: #f8f9fb;
+  transition: background 0.3s;
+}
+
+.chat-container-with-bg.dark {
+  background: #1a1a1a;
+}
+
+.chat-container-with-bg.dark .messages-container {
+  background: rgba(26, 26, 26, 0.6);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+
+.chat-container-with-bg.dark .chat-header {
+  background: rgba(40, 40, 40, 0.7);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border-bottom-color: #3a3a3a;
+}
+
+.chat-container-with-bg.dark .header-name {
+  color: #e8e8e8;
+}
+
+.chat-container-with-bg.dark .header-signature {
+  color: #b0b0b0;
+}
+
+.chat-container-with-bg.dark .input-area {
+  background: rgba(40, 40, 40, 0.7);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border-top-color: #3a3a3a;
+}
+
 .messages-container {
   flex: 1;
   overflow-y: auto;
@@ -765,7 +921,11 @@ function onFileSelected(e: Event) {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  background: #f8f9fb;
+  background: transparent;
+}
+
+.chat-container-with-bg.dark .messages-container {
+  background: #1a1a1a;
 }
 
 .no-messages {
@@ -887,6 +1047,56 @@ function onFileSelected(e: Event) {
   color: #67c23a;
 }
 
+.msg-image-standalone {
+  max-width: 300px;
+  max-height: 300px;
+  border-radius: 12px;
+  display: block;
+  cursor: pointer;
+  transition: transform 0.2s, box-shadow 0.2s;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.msg-image-standalone:hover {
+  transform: scale(1.02);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+}
+
+.file-standalone {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: white;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  cursor: pointer;
+  transition: all 0.2s;
+  max-width: 300px;
+}
+
+.file-standalone:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.15);
+}
+
+.message-row.is-mine .file-standalone {
+  background: #1890ff;
+  color: white;
+}
+
+.file-icon {
+  font-size: 24px;
+  flex-shrink: 0;
+}
+
+.file-name {
+  font-size: 14px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .msg-image {
   max-width: 200px;
@@ -898,9 +1108,29 @@ function onFileSelected(e: Event) {
   text-decoration: underline;
 }
 
+.image-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.9);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.image-preview-img {
+  max-width: 90vw;
+  max-height: 90vh;
+  object-fit: contain;
+  cursor: default;
+}
+
 .input-area {
   border-top: 1px solid #f0f0f0;
-  background: white;
+  background: rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   padding: 12px 16px 16px;
 }
 

@@ -4,17 +4,20 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, ArrowDown } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { useThemeStore } from '@/stores/theme'
 import { friendApi } from '@/api/friend'
 import { userApi } from '@/api/user'
 import { wsService } from '@/utils/websocket'
 import type { UserDTO } from '@/api/user'
 import type { FriendRequest } from '@/api/friend'
 import ProfileDialog from '@/components/ProfileDialog.vue'
+import { resolveMediaUrl } from '@/utils/media'
 
 const emit = defineEmits<{ logout: [] }>()
 
 const authStore = useAuthStore()
 const chatStore = useChatStore()
+const themeStore = useThemeStore()
 
 const searchKeyword = ref('')
 const searchResults = ref<UserDTO[]>([])
@@ -383,6 +386,19 @@ function handleWsMessage(raw: any) {
   }
 }
 
+function handleOnlineForRecent(data: any) {
+  if (data?.type !== 'ONLINE_STATUS') return
+  const uid = data.userId as number
+  const online = Boolean(data.isOnline)
+  let changed = false
+  recentChats.value = recentChats.value.map((c) => {
+    if (c.id !== uid) return c
+    changed = true
+    return { ...c, isOnline: online }
+  })
+  if (changed) saveRecentChats()
+}
+
 onMounted(async () => {
   document.addEventListener('click', hideFriendCtxMenu)
   try { chatStore.loadUnreadCount() } catch {}
@@ -394,20 +410,22 @@ onMounted(async () => {
   } catch {}
   wsService.onFriendRequest(handleFriendRequestNotification)
   wsService.onMessage(handleWsMessage)
+  wsService.onOnlineStatus(handleOnlineForRecent)
 })
 
 onUnmounted(() => {
   document.removeEventListener('click', hideFriendCtxMenu)
   wsService.offFriendRequest(handleFriendRequestNotification)
   wsService.offMessage(handleWsMessage)
+  wsService.offOnlineStatus(handleOnlineForRecent)
 })
 </script>
 
 <template>
-  <div class="sidebar">
+  <div class="sidebar" :class="themeStore.themeMode">
     <div class="sidebar-header">
       <div class="user-info" @click="showProfileDialog = true">
-        <el-avatar :size="40" :src="authStore.user?.avatarUrl || undefined" class="avatar">
+        <el-avatar :size="40" :src="resolveMediaUrl(authStore.user?.avatarUrl)" class="avatar">
           {{ authStore.user?.username?.charAt(0).toUpperCase() }}
         </el-avatar>
         <div class="user-meta">
@@ -463,7 +481,7 @@ onUnmounted(() => {
               :max="99"
               class="friend-badge"
             >
-              <el-avatar :size="42" :src="chat.avatarUrl || undefined" class="friend-avatar">
+              <el-avatar :size="42" :src="resolveMediaUrl(chat.avatarUrl)" class="friend-avatar">
                 {{ chat.username.charAt(0).toUpperCase() }}
               </el-avatar>
             </el-badge>
@@ -504,7 +522,7 @@ onUnmounted(() => {
               :max="99"
               class="friend-badge"
             >
-              <el-avatar :size="42" :src="friend.avatarUrl || undefined" class="friend-avatar">
+              <el-avatar :size="42" :src="resolveMediaUrl(friend.avatarUrl)" class="friend-avatar">
                 {{ friend.username.charAt(0).toUpperCase() }}
               </el-avatar>
             </el-badge>
@@ -540,7 +558,7 @@ onUnmounted(() => {
       </div>
       <div class="search-results">
         <div v-for="user in searchResults" :key="user.id" class="search-result-item">
-          <el-avatar :size="36" :src="user.avatarUrl || undefined" class="clickable-avatar" @click="viewFriendProfile(user.id)">
+          <el-avatar :size="36" :src="resolveMediaUrl(user.avatarUrl)" class="clickable-avatar" @click="viewFriendProfile(user.id)">
             {{ user.username.charAt(0).toUpperCase() }}
           </el-avatar>
           <span class="result-name clickable" @click="viewFriendProfile(user.id)">{{ user.username }}</span>
@@ -563,7 +581,7 @@ onUnmounted(() => {
     <el-dialog v-model="showPendingDialog" title="好友请求" width="400px">
       <div v-if="pendingRequests.length === 0" class="no-result">暂无好友请求</div>
       <div v-for="req in pendingRequests" :key="req.id" class="pending-item">
-        <el-avatar :size="36" :src="req.user.avatarUrl || undefined" class="clickable-avatar" @click="viewFriendProfile(req.user.id)">
+        <el-avatar :size="36" :src="resolveMediaUrl(req.user.avatarUrl)" class="clickable-avatar" @click="viewFriendProfile(req.user.id)">
           {{ req.user.username.charAt(0).toUpperCase() }}
         </el-avatar>
         <span class="result-name clickable" @click="viewFriendProfile(req.user.id)">{{ req.user.username }}</span>
@@ -614,7 +632,7 @@ onUnmounted(() => {
     <el-dialog v-model="showFriendProfile" title="好友资料" width="400px">
       <div v-if="friendProfileData" class="friend-profile">
         <div class="profile-avatar">
-          <el-avatar :size="80" :src="friendProfileData.avatarUrl || undefined">
+          <el-avatar :size="80" :src="resolveMediaUrl(friendProfileData.avatarUrl)">
             {{ friendProfileData.username.charAt(0).toUpperCase() }}
           </el-avatar>
         </div>
@@ -639,11 +657,86 @@ onUnmounted(() => {
 <style scoped>
 .sidebar {
   width: 280px;
-  background: #2c2c3e;
+  background: white;
   display: flex;
   flex-direction: column;
   height: 100vh;
   flex-shrink: 0;
+  transition: background 0.3s;
+}
+
+.sidebar.dark {
+  background: #2c2c2c;
+}
+
+.sidebar.dark .sidebar-header {
+  border-bottom-color: #3a3a3a;
+}
+
+.sidebar.dark .username {
+  color: #e8e8e8;
+}
+
+.sidebar.dark .sidebar-title {
+  color: #999;
+}
+
+.sidebar.dark .count {
+  background: #3a3a3a;
+  color: #aaa;
+}
+
+.sidebar.dark .group-add-btn {
+  color: #999;
+}
+
+.sidebar.dark .group-add-btn:hover {
+  color: #e8e8e8;
+  background: #3a3a3a;
+}
+
+.sidebar.dark .group-header:hover {
+  background: #3a3a3a;
+}
+
+.sidebar.dark .group-arrow,
+.sidebar.dark .group-name,
+.sidebar.dark .group-count {
+  color: #aaa;
+}
+
+.sidebar.dark .friend-item:hover {
+  background: #3a3a3a;
+}
+
+.sidebar.dark .friend-item.active {
+  background: #4a4a4a;
+}
+
+.sidebar.dark .friend-name {
+  color: #e8e8e8;
+}
+
+.sidebar.dark .friend-status.offline {
+  color: #666;
+}
+
+.sidebar.dark .online-dot {
+  border-color: #2c2c2c;
+}
+
+.sidebar.dark .empty-group-hint,
+.sidebar.dark .empty-friends {
+  color: #666;
+}
+
+.sidebar.dark .recent-remove-btn {
+  color: #666;
+}
+
+.sidebar.dark .header-actions .el-button {
+  color: #aaa;
+  background: #3a3a3a;
 }
 
 .sidebar-header {
@@ -651,7 +744,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid #f0f0f0;
 }
 
 .user-info {
@@ -661,13 +754,8 @@ onUnmounted(() => {
   cursor: pointer;
   padding: 10px 14px;
   border-radius: 10px;
-  transition: background 0.2s;
   flex: 1;
   min-width: 0;
-}
-
-.user-info:hover {
-  background: rgba(255, 255, 255, 0.08);
 }
 
 .avatar {
@@ -682,7 +770,7 @@ onUnmounted(() => {
 }
 
 .username {
-  color: white;
+  color: #1a1a2e;
   font-weight: 600;
   font-size: 14px;
 }
@@ -698,14 +786,14 @@ onUnmounted(() => {
 }
 
 .header-actions .el-button {
-  color: rgba(255, 255, 255, 0.6);
-  background: rgba(255, 255, 255, 0.08);
+  color: #666;
+  background: #f5f5f5;
   border: none;
 }
 
 .sidebar-title {
   padding: 12px 16px 8px;
-  color: rgba(255, 255, 255, 0.4);
+  color: #999;
   font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
@@ -715,14 +803,15 @@ onUnmounted(() => {
 }
 
 .count {
-  background: rgba(255, 255, 255, 0.15);
+  background: #f0f0f0;
   border-radius: 10px;
   padding: 1px 7px;
+  color: #666;
 }
 
 .group-add-btn {
   cursor: pointer;
-  color: rgba(255, 255, 255, 0.5);
+  color: #999;
   font-size: 16px;
   font-weight: bold;
   margin-left: auto;
@@ -732,8 +821,8 @@ onUnmounted(() => {
 }
 
 .group-add-btn:hover {
-  color: white;
-  background: rgba(255, 255, 255, 0.1);
+  color: #333;
+  background: #f0f0f0;
 }
 
 .friend-group {
@@ -752,23 +841,23 @@ onUnmounted(() => {
 }
 
 .group-header:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: #f8f8f8;
 }
 
 .group-arrow {
-  color: rgba(255, 255, 255, 0.4);
+  color: #999;
   font-size: 12px;
   flex-shrink: 0;
 }
 
 .group-name {
-  color: rgba(255, 255, 255, 0.6);
+  color: #666;
   font-size: 12px;
   font-weight: 600;
 }
 
 .group-count {
-  color: rgba(255, 255, 255, 0.3);
+  color: #999;
   font-size: 11px;
   margin-left: auto;
 }
@@ -791,11 +880,11 @@ onUnmounted(() => {
 }
 
 .friend-item:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: #f5f5f5;
 }
 
 .friend-item.active {
-  background: rgba(102, 126, 234, 0.3);
+  background: #e6f0ff;
 }
 
 .friend-badge {
@@ -817,7 +906,7 @@ onUnmounted(() => {
 }
 
 .friend-name {
-  color: white;
+  color: #1a1a2e;
   font-size: 14px;
   font-weight: 500;
   white-space: nowrap;
@@ -834,7 +923,7 @@ onUnmounted(() => {
 }
 
 .friend-status.offline {
-  color: rgba(255, 255, 255, 0.3);
+  color: #999;
 }
 
 .friend-actions {
@@ -854,13 +943,13 @@ onUnmounted(() => {
   height: 10px;
   background: #67c23a;
   border-radius: 50%;
-  border: 2px solid #2c2c3e;
+  border: 2px solid white;
 }
 
 .empty-group-hint {
   padding: 8px 16px 8px 36px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.25);
+  color: #ccc;
 }
 
 .recent-chat-item {
@@ -868,7 +957,7 @@ onUnmounted(() => {
 }
 
 .recent-remove-btn {
-  color: rgba(255, 255, 255, 0.3);
+  color: #999;
   cursor: pointer;
   font-size: 12px;
   padding: 2px 4px;
@@ -889,7 +978,7 @@ onUnmounted(() => {
 .empty-friends {
   text-align: center;
   padding: 40px 20px;
-  color: rgba(255, 255, 255, 0.3);
+  color: #ccc;
 }
 
 .search-box {

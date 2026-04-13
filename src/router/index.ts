@@ -37,9 +37,10 @@ const router = createRouter({
 router.beforeEach((to) => {
   const token = localStorage.getItem('token')
   if (to.meta.requiresAuth && !token) {
-    return '/login'
-  } else if (to.meta.requiresGuest && token) {
-    return '/chat'
+    return { path: '/login', replace: true }
+  }
+  if (to.meta.requiresGuest && token) {
+    return { path: '/chat', replace: true }
   }
 })
 

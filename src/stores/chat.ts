@@ -13,6 +13,8 @@ export const useChatStore = defineStore('chat', () => {
   const unreadCount = ref<number>(0)
   // 每个好友的未读消息数 { [friendId]: count }
   const friendUnreadCounts = ref<Record<number, number>>({})
+  // 保存最近发送的原文消息，用于发送失败时显示
+  const lastSentPlainText = ref('')
 
   async function loadFriends() {
     const res = await friendApi.getList()
@@ -84,6 +86,19 @@ export const useChatStore = defineStore('chat', () => {
     if (friend) {
       friend.isOnline = isOnline
     }
+    // 当前聊天对象也要更新，否则顶部“在线/离线”不刷新
+    if (activeFriend.value?.id === userId) {
+      activeFriend.value = { ...activeFriend.value, isOnline }
+    }
+  }
+
+  /** 退出登录 / 会话失效 / 切换账号时清空聊天相关内存状态 */
+  function resetChatState() {
+    friends.value = []
+    activeFriend.value = null
+    messages.value = []
+    unreadCount.value = 0
+    friendUnreadCounts.value = {}
   }
 
   async function loadUnreadCount() {
@@ -97,6 +112,7 @@ export const useChatStore = defineStore('chat', () => {
     messages,
     unreadCount,
     friendUnreadCounts,
+    lastSentPlainText,
     loadFriends,
     selectFriend,
     loadMessages,
@@ -105,5 +121,6 @@ export const useChatStore = defineStore('chat', () => {
     markMessagesRead,
     updateFriendOnlineStatus,
     loadUnreadCount,
+    resetChatState,
   }
 })

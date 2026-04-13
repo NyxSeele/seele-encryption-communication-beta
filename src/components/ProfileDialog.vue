@@ -9,7 +9,7 @@
       <!-- 头像上传 -->
       <el-form-item label="头像">
         <div class="avatar-upload">
-          <el-avatar :size="80" :src="form.avatarUrl || undefined">
+          <el-avatar :size="80" :src="resolveMediaUrl(form.avatarUrl)">
             {{ form.username?.charAt(0).toUpperCase() }}
           </el-avatar>
           <div class="upload-actions">
@@ -97,6 +97,7 @@ import 'vue-advanced-cropper/dist/style.css'
 import { useAuthStore } from '@/stores/auth'
 import { userApi, type UpdateProfileData } from '@/api/user'
 import { fileApi } from '@/api/message'
+import { resolveMediaUrl } from '@/utils/media'
 
 const props = defineProps<{
   modelValue: boolean
